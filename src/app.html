@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-APP_HASH' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; worker-src blob:; img-src data: blob:; font-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bayna • Translation review</title>
+<link rel="icon" href="data:image/svg+xml,APP_ICON">
+<style>APP_STYLE</style>
+</head>
+<body>
+<header>
+<div id="brand"><div class="logo">BRAND_ICON</div><div><strong>Bayna</strong><em>Translation review</em></div></div>
+<div class="top-home"><span class="privacy"><i data-icon="lock"></i> On this device</span></div>
+<nav aria-label="Book tools" class="when-open">
+<button id="new" aria-label="New pair" title="Return to the book chooser"><i data-icon="books"></i><span>New pair</span></button>
+<button id="find" title="Find passages (Ctrl+F)" aria-label="Find"><i data-icon="search"></i><span>Find</span></button>
+<button id="pins" title="Alignment pins" aria-label="Alignment"><i data-icon="pin"></i><span>Alignment</span><b id="pin-count">0</b></button>
+<button id="save" class="primary" title="Download session file (Ctrl+S)" aria-label="Save session"><i data-icon="save"></i><span>Save session</span></button>
+<button id="session" class="plain" title="Session and preferences" aria-label="Session and preferences"><i data-icon="more"></i></button>
+</nav>
+<button id="help" class="plain" aria-label="Help and shortcuts" title="Help and shortcuts (?)"><i data-icon="help"></i></button>
+</header>
+<main id="home">
+<div class="welcome">
+<div class="kicker"><span></span> PARALLEL READING <span></span></div>
+<h1>Two books, side by side.</h1>
+<p>Match a passage in Arabic to its English translation. <br>Scroll together, and compare the wording without changing either book.</p>
+<div id="pending" hidden></div>
+<div id="drops">
+<button id="pick-en" class="drop" aria-label="Choose English translation">
+<svg class="mini-book" viewBox="0 0 72 88" aria-hidden="true"><rect x="12" y="8" width="50" height="68" rx="4"/><path d="M12 69H61V76H17Q12 76 12 71Z" fill="#fffdf8"/><path d="M18 8V68M52 69V81L48 78L44 81V69" stroke="#e8c287" stroke-width="1.4"/><text x="37" y="46" text-anchor="middle">Aa</text></svg>
+<span class="lang-title">English translation</span><span class="filename" dir="auto">Choose a book or drop it here</span><span class="choose"><i data-icon="folder"></i><span>Open English</span></span>
+</button>
+<span class="join"><i data-icon="link"></i></span>
+<button id="pick-ar" class="drop" aria-label="Choose Arabic original">
+<svg class="mini-book" viewBox="0 0 72 88" aria-hidden="true"><rect x="10" y="8" width="50" height="68" rx="4"/><path d="M60 69H11V76H55Q60 76 60 71Z" fill="#fffdf8"/><path d="M54 8V68M20 69V81L24 78L28 81V69" stroke="#e8c287" stroke-width="1.4"/><text x="35" y="47" text-anchor="middle" lang="ar">ض</text></svg>
+<span class="lang-title">Arabic original</span><span class="filename" dir="auto">Choose a book or drop it here</span><span class="choose"><i data-icon="folder"></i><span>Open Arabic</span></span>
+</button>
+</div>
+<div id="formats">PDF pages <span>•</span> DOCX text view <span>•</span> Originals stay unchanged</div>
+<div id="home-tools"><button id="open-review"><i data-icon="open"></i>Open saved session</button><button id="sample"><i data-icon="play"></i>Try a sample</button></div>
+<div id="load-status" role="status"></div>
+</div>
+</main>
+<main id="desk" class="when-open">
+<div id="syncbar">
+<div class="status"><i data-icon="unlink"></i><div><strong id="mode" aria-live="polite">Separate scrolling</strong><span id="tip">Find matching lines, then scroll the books together.</span></div></div>
+<div class="actions" id="scroll-actions">
+<button id="link" class="primary"><i data-icon="link"></i>Scroll together</button>
+<button id="align" title="Choose exactly which lines line up (A)"><i data-icon="line"></i>Align passages</button>
+<button id="starts" title="Line up the starts of the current pages or text parts"><i data-icon="top"></i>Match starts</button>
+</div>
+<div class="actions" id="align-actions" hidden>
+<button id="apply" class="primary"><i data-icon="link"></i>Link these lines</button>
+<button id="align-starts" title="Move both books to the starts of their current pages or parts"><i data-icon="top"></i>Match starts</button>
+<button id="cancel-align">Cancel</button>
+</div>
+</div>
+<section id="workspace" aria-label="Books">
+<div id="pair"><div id="splitter" role="separator" tabindex="0" aria-label="Book pane size" aria-orientation="vertical" aria-controls="reader-en" aria-valuemin="28" aria-valuemax="72" aria-valuenow="50" title="Drag to resize the book panes. Double-click to centre."></div></div>
+<aside id="drawer" hidden aria-label="Tools">
+<div class="drawer-head"><h2 id="drawer-title"></h2><button id="close-drawer" class="plain" aria-label="Close panel" title="Close (Esc)"><i data-icon="x"></i></button></div>
+<div id="panel"></div>
+</aside>
+</section>
+<footer>
+<span id="saved" role="status"></span>
+<div class="line-control">
+<button id="show-line" title="Show or hide the reading guide"><i data-icon="line"></i>Guide</button>
+<input id="guide" aria-label="Reading guide height" type="range" min="0" max="75" value="11" step="1">
+</div>
+<button id="swap" title="Swap sides" aria-label="Swap sides"><i data-icon="swap"></i><span>Swap</span></button>
+<button id="focus" title="Toggle full screen" aria-label="Toggle full screen"><i data-icon="full"></i></button>
+</footer>
+</main>
+<template id="pane">
+<section class="pane">
+<div class="book-bar">
+<div class="book-name"><strong></strong><span class="book-title" dir="auto"></span><em></em><button data-do="contents" class="plain" aria-label="Contents" title="Contents"><i data-icon="subjects"></i><span>Contents</span></button></div>
+<div class="bar-row">
+<div class="pager">
+<button data-do="prev" aria-label="Previous page"><i data-icon="left"></i></button>
+<label><span>Page</span> <input class="page" inputmode="numeric" aria-label="Page number" autocomplete="off"></label><span class="total"></span>
+<button data-do="next" aria-label="Next page"><i data-icon="right"></i></button>
+</div>
+<div class="nudges" title="Adjust only this book"><span aria-hidden="true">This side</span>
+<button data-do="up" title="Nudge only this book up" aria-label="Nudge book up"><i data-icon="up"></i></button>
+<button data-do="down" title="Nudge only this book down" aria-label="Nudge book down"><i data-icon="down"></i></button>
+</div>
+<div class="zoom-tools">
+<button data-do="smaller" title="Zoom out" aria-label="Zoom out"><i data-icon="minus"></i></button>
+<input class="zoom" inputmode="numeric" aria-label="Zoom percentage" title="Zoom relative to fit width (40–300%)">
+<button data-do="larger" title="Zoom in" aria-label="Zoom in"><i data-icon="plus"></i></button>
+<button data-do="fit" aria-label="Fit width" title="Fit width"><i data-icon="fit"></i></button>
+</div>
+</div>
+</div>
+<div class="frame">
+<div class="scroller" tabindex="0" role="region"><div class="strip"></div></div>
+<div class="guide"><span></span></div>
+<div class="info" hidden></div>
+</div>
+</section>
+</template>
+<input hidden type="file" id="book-en" accept=".pdf,.docx">
+<input hidden type="file" id="book-ar" accept=".pdf,.docx">
+<input hidden type="file" id="review-file" accept=".json,.bayna,application/json">
+<dialog id="modal" aria-labelledby="modal-title"><div class="drawer-head"><h2 id="modal-title"></h2><button id="close-modal" aria-label="Close" class="plain"><i data-icon="x"></i></button></div><div id="modal-body"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<div id="measure" aria-hidden="true"></div>
+<noscript>Open this offline file in a current desktop browser with JavaScript enabled.</noscript>
+<script type="module">APP_SCRIPT</script>
+</body></html>
