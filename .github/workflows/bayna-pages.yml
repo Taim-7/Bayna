@@ -1,0 +1,56 @@
+name: Publish Bayna to GitHub Pages
+on:
+  push:
+    paths:
+      - 'Bayna-1.1.0.zip'
+      - '.github/workflows/bayna-pages.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bayna-pages
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'Taim-7/bayna'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare the exact standalone release
+        run: |
+          set -eu
+          printf '%s\n' 'e84bf1ea97555567945ac61a181a41d7452905aea809e1f08877b626c2513e53  Bayna-1.1.0.zip' | sha256sum -c
+          test "$(unzip -Z1 Bayna-1.1.0.zip)" = Bayna.html
+          mkdir -p dist-pages
+          unzip -p Bayna-1.1.0.zip Bayna.html > dist-pages/index.html
+          printf '%s\n' '305bc589c1760971774a411c6a7457f636b52800f071269b387a27cf6df3f48c  dist-pages/index.html' | sha256sum -c
+          test -s dist-pages/index.html
+      - name: Upload only the static app
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist-pages
+          retention-days: 1
+
+  deploy:
+    if: github.repository == 'Taim-7/bayna' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Bayna
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
