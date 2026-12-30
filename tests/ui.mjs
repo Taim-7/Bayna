@@ -147,7 +147,7 @@ try{
  });
  const legacy=await fs.readFile(tmp+"/legacy.bayna.json","utf-8");
  const old=JSON.parse(legacy);
- await step("Open a real 1.0 file and save only positions, view settings and matches into 1.1",async()=>{
+ await step("Open a version-1-format fixture and save only positions, view settings and matches into 1.2",async()=>{
   await L("#review-file").setInputFiles(tmp+"/legacy.bayna.json");await ready("#pending");await sample();
   assert.match(await text("#saved"),/Older session/);
   assert.match(await text("#toast"),/Only positions, matching points and view settings/);

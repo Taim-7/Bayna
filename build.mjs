@@ -25,4 +25,4 @@ let html=utf("src/app.html").replace("APP_HASH",hash).replace("APP_ICON",encodeU
 const out=process.env.BAYNA_OUT_DIR||"dist";
 mkdirSync(out,{recursive:true});
 writeFileSync(join(out,"Bayna.html"),html);
-console.log("Bayna 1.1.0:",Buffer.byteLength(html),"bytes |",createHash("sha256").update(html).digest("hex"));
+console.log("Bayna 1.2.0:",Buffer.byteLength(html),"bytes |",createHash("sha256").update(html).digest("hex"));

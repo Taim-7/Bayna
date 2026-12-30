@@ -236,3 +236,44 @@ footer .line-control button{white-space:nowrap}
 @container(max-width:570px){.pane [data-do=contents] span,.nudges>span{display:none}}
 .pane[data-format=docx] .pager label span{display:inline}
 
+
+/* Reading actions are grouped on each book; maximise removes non-reading chrome. */
+.read-row{display:flex;gap:5px;margin:3px 0;align-items:center;flex-wrap:wrap}
+.read-row select{font-size:12px;padding:4px 6px;border-radius:5px;max-width:125px;height:29px}
+.read-row button{font-size:12px;padding:4px 7px;min-height:28px;gap:4px}
+.read-row button svg{width:15px;height:15px}
+.pane.is-speaking .book-bar{box-shadow:inset 0 3px #188365;background:#f1faf5}
+.pane.is-speaking .frame{box-shadow:inset 0 0 0 2px #188365}
+.flow .spoken{background:#c9ebda;outline:1px solid #80bda5;border-radius:3px}
+.textLayer .spoken{background:#65bd9966;outline:1px solid #34936780}
+.pane.pick-reading .sheet,.pane.pick-reading .textLayer :is(span,br){cursor:crosshair}
+#speechbar{display:flex;flex:none;justify-content:space-between;align-items:center;gap:8px;padding:4px 16px;background:#e4f3eb;color:#164f40;border-bottom:1px solid #bed7c8;font-size:12px}
+#speechbar>div{display:flex;align-items:center;gap:7px}
+#speechbar button,#speechbar select{min-height:28px;padding:4px 7px;font-size:12px}
+#speech-status{font-weight:600;min-width:0;white-space:normal}
+#read-menu{position:fixed;z-index:12;background:white;border:1px solid #cedbd4;border-radius:8px;padding:5px;box-shadow:0 8px 25px #10352e30;display:flex;flex-direction:column;min-width:170px}
+#read-menu button{justify-content:flex-start;border:0;background:none}
+#read-menu button:hover{background:#e5f3ec}
+body.reading-max header{height:41px}
+body.reading-max #brand em,body.reading-max nav button:not(#reading-view):not(#find),body.reading-max #help,body.reading-max #saved,body.reading-max .line-control{display:none}
+body.reading-max #syncbar{min-height:42px;padding-block:4px}
+body.reading-max footer{min-height:29px;padding-block:0}
+body.reading-max #pair{overflow:hidden}
+.sheet .spoken{scroll-margin:70px}
+@container(max-width:320px){.read-row{gap:3px}.read-row select{max-width:105px}.read-row button{font-size:11px;padding-inline:4px}}
+@media(max-width:620px){#speechbar{padding:3px 7px;flex-wrap:wrap}#speechbar>div{gap:3px}.read-row button{min-height:25px}.read-row select{height:25px;padding-block:2px}#syncbar .actions{flex-wrap:wrap}#match{min-width:0}#reading-view span{display:none}}
+
+.match-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:6px 0 10px}
+.match-columns>div{min-width:0}
+.match-columns strong{font-size:12px;display:block;margin-bottom:5px}
+#modal-body .match-preview{color:var(--text);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+#modal-body .match-preview[lang=ar],#modal-body .match-preview[lang=fa],#modal-body .match-preview[lang=ur]{font:18px/1.65 Naskh,serif}
+.match-results .record>button{display:inline-flex;padding:6px 11px;width:auto;border-radius:7px;text-align:center}
+.match-results .pill{margin-bottom:7px}
+.match-results .row{margin-bottom:8px}
+@media(max-width:500px){.match-columns{grid-template-columns:1fr;gap:8px}}
+
+::highlight(bayna-reading-word){background:#efd479;color:#163a32}
+
+.textLayer .spoken{background:transparent;outline:none}
+.speech-band{position:absolute;z-index:1;pointer-events:none;background:#54b68a52;mix-blend-mode:multiply;border-radius:3px}

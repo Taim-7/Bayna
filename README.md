@@ -1,15 +1,13 @@
 # Bayna
 
-Compare an Arabic book and its English translation side by side. Bayna runs offline in your browser and never changes your books.
+Read a book and its translation side by side.
 
-Built with help from AI. The app matches the positions you choose; it does not translate or compare meaning.
+1. Extract the download and open **Bayna.html** in a current Edge or Chrome.
+2. Open one PDF or Word document in each pane. Choose the reading language for each.
+3. Use **Reading view** to maximise the two books. **Scroll together** links their positions; **Align passages** gives you precise manual control.
+4. **Read here** reads from the guide, or right-click a line and choose **Read from here**. Pause, resume or change the reading speed without losing your place.
+5. **Find match** proposes nearby text matches if a compatible on-device browser translation model is available, or searches both books for clear numbered headings and references. Review the excerpts before linking.
 
-1. [Download Bayna 1.1.0](Bayna-1.1.0.zip) and extract the ZIP.
-2. Open `Bayna.html` in Edge or Chrome.
-3. Open a PDF or Word document on each side, or choose **Try a sample**.
-
-Choose **Align passages**, click a matching line in each book, then choose **Link these lines**. Use **Scroll separately** to move one book without the other. You can also search each book separately and save your place.
-
-PDFs keep their printed pages. Word documents are shown as reflowed text. Scanned PDFs can be viewed, but Bayna doesn't turn scans into searchable text.
+PDFs keep their printed layout. Word documents are displayed as reflowed text. Speech requires an installed local voice for the selected language. The first use of the optional Chrome on-device model may require a language-pack download. No remote speech or translation service is used.
 
 [Build and usage details](docs/BUILD-AND-USE.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

@@ -1,6 +1,7 @@
 import {getDocument,GlobalWorkerOptions,TextLayer,AnnotationMode} from "pdfjs-dist/build/pdf.mjs";
 import {clip,metrics,toPosition,toY,pageAt,LIMITS,assertSize,normalize,numericEntry} from "./model.mjs";
 import {docxToFlow} from "./docx.mjs";
+import {LANGUAGES} from "./matching.mjs";
 const bytes=b=>Uint8Array.from(atob(b),c=>c.charCodeAt(0));
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 const $=(s,root=document)=>root.querySelector(s);
@@ -117,7 +118,7 @@ export async function openBook(file){
 // of browser zoom, side-panel width and the height of every preceding page.
 export class Reader{
   constructor(side,book,callbacks){
-    this.side=side; this.book=book; this.events=callbacks; this.searchData=new Map(); this.searchWeight=0;
+    this.side=side; this.book=book; this.events=callbacks; this.language=side; this.languageName=LANGUAGES[side]; this.searchData=new Map(); this.searchWeight=0;
     this.node=$("#pane").content.firstElementChild.cloneNode(true);
     this.node.id="reader-"+side;this.node.dataset.format=book.kind;
     const label=side==="en"?"English translation":"Arabic original";
@@ -135,6 +136,24 @@ export class Reader{
       for(const c of ["prev","next"])this.$('[data-do="'+c+'"]').setAttribute("aria-label",c==="prev"?"Previous part":"Next part");
     }
     this.$(".total").textContent="/ "+book.count;
+    const select=this.$(".reading-language");
+    for(const [code,name] of Object.entries(LANGUAGES)){const opt=document.createElement("option");opt.value=code;opt.textContent=name;select.append(opt)}
+    select.value=this.language;select.onchange=()=>{this.setLanguage(select.value);this.events.language(this.side)};
+    select.setAttribute("aria-label",label.split(" ")[0]+" reading language");
+    this.scroll.addEventListener("contextmenu",e=>{
+      if(!e.target.closest(".sheet")||this.events.aligning())return;
+      e.preventDefault();
+      const pos=this.atPointer(e),page=Math.floor(pos),item=this.visible.get(page);
+      let point=null;
+      if(this.book.kind==="docx"&&item){
+        const paragraph=e.target.closest(".flow p,.flow h3"),row=item.texts?.indexOf(paragraph);
+        const cp=document.caretPositionFromPoint?.(e.clientX,e.clientY);
+        const cr=!cp&&document.caretRangeFromPoint?.(e.clientX,e.clientY);
+        const node=cp?.offsetNode||cr?.startContainer,offset=cp?.offset??cr?.startOffset??0;
+        if(Number.isInteger(row)&&row>=0&&paragraph?.contains(node))point={index:page,row,offset};
+      }
+      this.events.context(this.side,pos,point,e.clientX,e.clientY);
+    });
     for(const a of ["up","down"]){
       const bt=this.$('[data-do="'+a+'"]');bt.setAttribute("aria-label","Move only "+label.split(" ")[0]+" "+a);
       bt.title="Move only "+label.split(" ")[0]+" "+a+" (Alt + \u2191 / \u2193)";
@@ -154,6 +173,7 @@ export class Reader{
       if(e.altKey){e.preventDefault();this.nudge(e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?this.scroll.clientHeight:1))}
     },{passive:false});
     this.scroll.addEventListener("click",e=>{
+      if(this.events.pickReading?.(this.side)&&!e.shiftKey&&!this.events.aligning()&&e.target.closest(".sheet")){e.preventDefault();this.events.read(this.side,this.atPointer(e));return}
       if(!(e.shiftKey||this.events.aligning())||e.button!==0||!e.target.closest(".sheet"))return;
       e.preventDefault();this.events.pause(this.side);
       this.move(this.atPointer(e));window.getSelection()?.removeAllRanges();
@@ -167,6 +187,8 @@ export class Reader{
         case "next":this.move(Math.min(this.book.count-1,i+1));break;
         case "up":case "down":this.nudge(command==="up"?18:-18);break;
         case "contents":this.events.contents(this.side);break;
+        case "read":this.events.read(this.side,this.pos);break;
+        case "read-pick":this.events.pickMode(this.side);break;
         case "smaller":case "larger":this.setZoom(this.zoom+(command==="larger"?10:-10));break;
         case "fit":this.setZoom(100);break;
       }
@@ -187,6 +209,43 @@ export class Reader{
     $("#pair").append(this.node);
     this.observer=new ResizeObserver(()=>this.layout());
     this.observer.observe(this.scroll);this.layout();
+  }
+  setLanguage(code){
+    if(!Object.hasOwn(LANGUAGES,code))return;
+    this.language=code;this.languageName=LANGUAGES[code];
+    this.$(".reading-language").value=code;
+    this.$(".book-name strong").textContent=this.languageName;
+    this.$('[data-do="contents"]').setAttribute("aria-label",this.languageName+" contents");
+    this.scroll.setAttribute("aria-label",this.languageName+" reading area");
+    this.node.dataset.language=code;
+    for(const item of this.visible?.values()||[])item.node.lang=code;
+  }
+  readingAt(mark){
+    const previous=this.readingMark;this.readingMark=mark;
+    this.wordProgress();
+    if(previous&&mark&&previous.index===mark.index&&previous.row===mark.row&&previous.first===mark.first&&previous.last===mark.last)return;
+    this.node.classList.toggle("is-speaking",!!mark);
+    for(const i of this.visible.keys())this.highlight(i);
+  }
+  wordProgress(){
+    if(!globalThis.CSS?.highlights||!globalThis.Highlight)return;
+    // Exact word ranges are defensible for reflowed DOCX paragraphs. In PDF,
+    // drawing order and shaped glyphs can differ from the extracted reading order;
+    // retain the reliable visible line highlight instead.
+    if(this.book.kind!=="docx"){if(!this.readingMark)CSS.highlights.delete("bayna-reading-word");return}
+    CSS.highlights.delete("bayna-reading-word");
+    const mark=this.readingMark;
+    if(!mark||mark.coarse)return;
+    const p=this.visible.get(mark.index)?.texts?.[mark.row],t=p?.firstChild;
+    if(!t||t.nodeType!==Node.TEXT_NODE||!t.length)return;
+    try{
+      const offset=Math.min(t.length-1,Math.max(0,mark.charOffset));
+      const words=new Intl.Segmenter(this.language,{granularity:"word"}).segment(t.data);
+      const word=words.containing(offset);
+      if(!word?.isWordLike)return;
+      const range=document.createRange();range.setStart(t,word.index);range.setEnd(t,word.index+word.segment.length);
+      CSS.highlights.set("bayna-reading-word",new Highlight(range));
+    }catch{}
   }
   destroy(){
     this.closed=true;this.observer.disconnect();clearTimeout(this.moving);cancelAnimationFrame(this.raf);this.searchData.clear();
@@ -263,13 +322,13 @@ export class Reader{
       let item=this.visible.get(i);
       if(!item){
         const node=document.createElement("article"); node.className="sheet";node.dataset.page=i+1;
-        node.lang=this.side;node.setAttribute("aria-label",(this.book.kind==="pdf"?"Page ":"Text part ")+(i+1));
+        node.lang=this.language;node.setAttribute("aria-label",(this.book.kind==="pdf"?"Page ":"Text part ")+(i+1));
         this.strip.append(node);
         this.visible.set(i,item={node});
         if(this.book.pdf)this.paintPage(item,i,width);
         else{
           const view=flowElement(this.book.parts[i]);view.style.transform="scale("+(width/640)+")";
-          node.append(view);item.texts=[...view.children];this.highlight(i);
+          node.append(view);item.texts=[...view.children];this.highlight(i);if(this.readingMark?.index===i)this.wordProgress();
         }
       }
       item.node.style.width=width+"px";item.node.style.height=heights[i]+"px";
@@ -278,7 +337,29 @@ export class Reader{
   }
   highlight(i){
     const item=this.visible.get(i);if(!item?.texts)return;
-    for(const [id,n] of item.texts.entries())n.classList.toggle("hit",this.hit?.index===i&&id>=this.hit.first&&id<=this.hit.last);
+    for(const [id,n] of item.texts.entries()){
+      n.classList.toggle("hit",this.hit?.index===i&&id>=this.hit.first&&id<=this.hit.last);
+      n.classList.toggle("spoken",this.readingMark?.index===i&&id>=this.readingMark.first&&id<=this.readingMark.last);
+    }
+    if(this.book.pdf)this.speechBands(item);
+  }
+  speechBands(item){
+    for(const band of item.speechBands||[])band.remove();
+    item.speechBands=[];
+    const base=item.node.getBoundingClientRect(),rows=[];
+    for(const text of item.texts||[]){
+      if(!text.classList.contains("spoken"))continue;
+      const r=text.getBoundingClientRect();if(!r.width||!r.height)continue;
+      const cy=(r.top+r.bottom)/2,h=r.height;
+      let row=rows.find(x=>Math.abs(x.cy-cy)<Math.max(h,x.height)*.55);
+      if(!row){row={cy,height:h,left:r.left,right:r.right,top:r.top,bottom:r.bottom};rows.push(row)}
+      else{row.left=Math.min(row.left,r.left);row.right=Math.max(row.right,r.right);row.top=Math.min(row.top,r.top);row.bottom=Math.max(row.bottom,r.bottom)}
+    }
+    for(const row of rows){
+      const band=document.createElement("div");band.className="speech-band";band.setAttribute("aria-hidden","true");
+      Object.assign(band.style,{left:Math.max(0,row.left-base.left-1)+"px",top:Math.max(0,row.top-base.top-1)+"px",width:Math.min(base.width,row.right-row.left+2)+"px",height:row.bottom-row.top+2+"px"});
+      item.node.append(band);item.speechBands.push(band);
+    }
   }
   hitAt(hit){this.hit=hit;for(const i of this.visible.keys())this.highlight(i)}
   async paintPage(item,i,width){
@@ -356,9 +437,18 @@ export class Reader{
         while(stop+1<tokens.length&&tokens[stop+1].offset<start)stop++;
         const first=tokens[cursor].idx,last=tokens[stop].idx;
         const snippet=units.slice(first,last+3).map(t=>t.text).join(" ").trim();
-        const near=normalize(snippet).indexOf(q);
+        // Map the normalized match to original grapheme boundaries, retaining Arabic marks.
+        const offset=goal-tokens[cursor].offset;
+        let rawStart=0, rawEnd=snippet.length, seen=0, started=false;
+        for(const {segment,index} of new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(snippet)){
+          const n=normalize(segment).length||(/\s/u.test(segment)?1:0);
+          if(!started&&seen+n>offset){rawStart=index;started=true}
+          seen+=n;
+          if(seen>=offset+q.length){rawEnd=index+segment.length;break}
+        }
+        const from=Math.max(0,rawStart-47), to=Math.max(from+155,rawEnd+34);
         hits.push({side:this.side,index,first:units[first].first??first,last:units[last].last??last,pos:index+units[first].y,
-          excerpt:(near>47?"…":"")+snippet.slice(Math.max(0,near-47),Math.max(0,near-47)+155)+(snippet.length>Math.max(0,near-47)+155?"…":"")});
+          excerpt:(from?"…":"")+snippet.slice(from,to)+(snippet.length>to?"…":"")});
       }
     return {hits,blank:0};
   }
