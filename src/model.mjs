@@ -72,7 +72,8 @@ export function validProject(obj){
   if(obj.linked&&!pins.length)fail();
   return {format:"bayna-review",version:2,files,pins,position:coords(obj.position),zoom,pan,
           linked:bool(obj.linked),reverse:bool(obj.reverse),guide:number(obj.guide,0,.75),line:bool(obj.line),
-          split:obj.version===1 ? .5 : number(obj.split,.28,.72),legacy:obj.version===1};
+          split:obj.version===1 ? .5 : number(obj.split,.28,.72),legacy:obj.version===1,
+          ...(obj.version===2&&obj.languages?{languages:Object.fromEntries(sides.map(k=>[k,["en","ar","fr","es","tr","de","it","ur","fa","ru"].includes(obj.languages?.[k])?obj.languages[k]:k]))}:{})};
 }
 export function sameFiles(saved,docs){
   return sides.every(k=>saved.files[k].hash===docs[k].hash&&saved.files[k].kind===docs[k].kind&&saved.files[k].count===docs[k].count);

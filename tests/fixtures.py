@@ -42,3 +42,41 @@ with fitz.open() as pdf:
     page.insert_link({"kind":fitz.LINK_URI,"from":fitz.Rect(20,70,150,105),"uri":"https://example.invalid/private-test"})
     pdf.save(dest/"link.pdf")
 
+# Independent bilingual fixtures with a true correspondence, unrelated inserts,
+# unique explicit references, and an English-only decoy at a different position.
+sections=[
+ ("The oak tree loses its leaves every autumn and grows fresh leaves when spring returns.","تفقد شجرة البلوط أوراقها في كل خريف وتنمو لها أوراق جديدة عندما يحل الربيع."),
+ ("Careful readers compare every passage with its source and verify unfamiliar words before writing.","يقارن القراء المتأنون كل فقرة بمصدرها ويتحققون من الكلمات غير المألوفة قبل الكتابة."),
+ ("The harbour shelters fishing boats from the rough sea during winter storms.","يحمي الميناء قوارب الصيد من البحر الهائج أثناء عواصف الشتاء.")
+]
+for lang in ["en","ar"]:
+ doc=Document()
+ if lang=="ar":doc.add_paragraph("مقدمة إضافية لا تتصل بمحتوى الفصول.");doc.add_page_break()
+ for i,(e,a) in enumerate(sections,1):
+  if i>1:doc.add_page_break()
+  doc.add_heading(("القسم "+str(i)) if lang=="ar" else ("Section "+str(i)),1)
+  doc.add_paragraph(a if lang=="ar" else e)
+  doc.add_paragraph((a if lang=="ar" else e)+" "+("نسخة قصيرة للمراجعة." if lang=="ar" else "A short note for review."))
+ doc.save(dest/("pair-"+lang+".docx"))
+ with fitz.open() as pdf:
+  if lang=="ar":
+   pg=pdf.new_page(width=450,height=620)
+   pg.insert_htmlbox(fitz.Rect(45,45,405,400),'<div dir="rtl" lang="ar">مقدمة إضافية لا تتصل بالفصول.</div>')
+  for i,(e,a) in enumerate(sections,1):
+   pg=pdf.new_page(width=450,height=620+40*i)
+   if lang=="ar":
+    pg.insert_htmlbox(fitz.Rect(45,45,405,150),f'<div dir="rtl" lang="ar" style="font-size:16pt">القسم {i}</div>')
+    pg.insert_htmlbox(fitz.Rect(45,170,405,420),f'<div dir="rtl" lang="ar" style="font-size:15pt">{a}</div>')
+   else:
+    pg.insert_text((45,80),"Section "+str(i),fontsize=17)
+    pg.insert_textbox(fitz.Rect(45,150,405,420),e,fontsize=14)
+  pdf.save(dest/("pair-"+lang+".pdf"))
+
+for lang in ["en","ar"]:
+    doc=Document()
+    if lang=="ar":doc.add_paragraph("مقدمة إضافية لا تتصل بمحتوى الفصول.");doc.add_page_break()
+    for i,(e,a) in enumerate(sections,1):
+        if i>1:doc.add_page_break()
+        doc.add_heading(("القسم "+str(i)) if lang=="ar" else ("Section "+str(i)),1)
+        doc.add_paragraph(a if lang=="ar" else e)
+    doc.save(dest/("semantic-"+lang+".docx"))

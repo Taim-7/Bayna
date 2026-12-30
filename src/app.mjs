@@ -1,5 +1,7 @@
 import {clip,across,sides,normalize,LIMITS,assertSize,ordered,address,mapPosition,validProject,sameFiles} from "./model.mjs";
 import {Reader,demoFile,openBook,notices,contentsOf,contentsPosition} from "./reader.mjs";
+import {refsIn,addReference,referencePairs,blocks,bestMatch,LANGUAGES} from "./matching.mjs";
+import {SpeechReader} from "./speech.mjs";
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const paths={
   books:"M4 3h6v18H4zM10 3h5v18h-5M15 4l5-1 3 17-5 1zM4 8h11",
@@ -37,6 +39,9 @@ function drawButton(id,icon,text){
   const n=$(id);const i=elem("i");i.dataset.icon=icon;n.replaceChildren(i,document.createTextNode(text));fillIcons(n);
 }
 let toastId;
+const bd={started:0,stopped:0,complete:0,errors:0,openErrors:0,blank:0,pagesScanned:0,lastMs:0,from:0,uiErrors:0,readStarts:0,matchAttempts:0,matchSuggestions:0};
+window.addEventListener("error",()=>bd.uiErrors=Math.min(999999,bd.uiErrors+1));
+window.addEventListener("unhandledrejection",()=>bd.uiErrors=Math.min(999999,bd.uiErrors+1));
 function say(message,error=false){
   const t=$("#toast");clearTimeout(toastId);t.hidden=false;t.classList.toggle("error",error);t.textContent=message;
   toastId=setTimeout(()=>{t.hidden=true},error?6500:3500);
@@ -67,9 +72,9 @@ const desk=$("#desk"),pair=$("#pair"),splitter=$("#splitter");
 const initialFind=()=>({queries:{en:"",ar:""},last:{en:"",ar:""},hits:{en:[],ar:[]},picked:{en:null,ar:null},summary:"",running:false});
 let books={},readers={},pending=null,loading=false,active=false,focused="en",drawer="",pins=[],linked=false,reverse=false,
   guide=.11,line=true,split=.5,draft=null,dirty=false,atSavedPosition=false,remember=false,recentTimer,
-  searchSeq=0,finder=initialFind(),contentsSide="en",contentsEpoch=0,alignmentError="";
+  browserBaseline=null, browserPending=false, searchSeq=0,finder=initialFind(),contentsSide="en",contentsEpoch=0,alignmentError="";
 const positions=()=>({en:readers.en.pos,ar:readers.ar.pos});
-const coords=p=>"EN "+address(p.en,books.en)+"  ·  AR "+address(p.ar,books.ar);
+const coords=p=>names.en+" "+address(p.en,books.en)+"  ·  "+names.ar+" "+address(p.ar,books.ar);
 const compactCoords=p=>names.en+" "+address(p.en,books.en)+"  ·  "+names.ar+" "+address(p.ar,books.ar);
 function snapshot(){
   let files={},zoom={},pan={};
@@ -78,7 +83,7 @@ function snapshot(){
     zoom[k]=readers[k].zoom;pan[k]=readers[k].pan;
   }
   return {format:"bayna-review",version:2,files,pins,position:draft?.before||positions(),zoom,pan,
-          linked:draft?draft.linked:linked,reverse,guide,line,split};
+          linked:draft?draft.linked:linked,reverse,guide,line,split,languages:{en:readers.en.language,ar:readers.ar.language}};
 }
 function sessionName(){
   return books.en.name.replace(/\.[^.]+$/,"").slice(0,65).replace(/[<>:"/\\|?*]/g,"_")+" - Bayna.bayna.json";
@@ -91,17 +96,48 @@ function save(){
 }
 function localKey(version=2){return "bayna:v"+version+":"+books.en.hash+":"+books.ar.hash}
 function ignoreV1(){return localKey()+":ignore-v1"}
+function storageConflict(){
+  remember=false;browserPending=false;atSavedPosition=false;dirty=true;
+  if(drawer==="session")renderSession();
+  updateSaved("Download your session to keep these changes");
+  say("Another tab changed the saved copy. Your work is still open. Download this session to keep it.",true);
+}
+function lockedPair(key,action){
+  if(!navigator.locks)return Promise.reject(Error("Browser storage unavailable"));
+  return navigator.locks.request(key,action);
+}
 function writeHere(){
   clearTimeout(recentTimer);
-  if(!remember||!active)return;
-  try{
-    localStorage.setItem(localKey(),JSON.stringify(snapshot()));
+  if(!remember||!active||!browserPending)return Promise.resolve();
+  const key=localKey(), before=browserBaseline;
+  return lockedPair(key,()=>{
+    if(!active||!remember||!browserPending||localKey()!==key)return;
+    if(localStorage.getItem(key)!==browserBaseline){storageConflict();return}
+    const raw=JSON.stringify(snapshot());
+    localStorage.setItem(key,raw);
+    browserBaseline=raw;browserPending=false;
     dirty=false;atSavedPosition=true;
-    updateSaved("Position saved in this browser");
-  }catch{
-    remember=false;atSavedPosition=false;dirty=true;
-    updateSaved();say("Browser storage is unavailable. Download your session to keep these matches.",true);
-  }
+    updateSaved("Position saved");
+  }).catch(()=>{
+    if(!active||localKey()!==key||browserBaseline!==before)return;
+    remember=false;browserPending=false;atSavedPosition=false;dirty=true;
+    if(drawer==="session")renderSession();
+    updateSaved();say("Couldn’t save your place. Download the session to keep it.",true);
+  });
+}
+async function clearBrowserCopy(force){
+  const key=localKey(), legacy=localKey(1), ignored=ignoreV1();
+  clearTimeout(recentTimer);
+  remember=false;browserPending=false;dirty=true;atSavedPosition=false;updateSaved();
+  try{
+    await lockedPair(key,()=>{
+      if(!force&&localStorage.getItem(key)!==browserBaseline){storageConflict();return}
+      if(localStorage.getItem(legacy))localStorage.setItem(ignored,"1");
+      localStorage.removeItem(key);browserBaseline=null;
+      say("Saved copy removed.");
+    });
+  }catch{say("Couldn’t remove the saved copy. Try Forget browser copy again.",true)}
+  if(active&&localKey()===key&&drawer==="session")renderSession();
 }
 function updateSaved(message){
   $("#saved").textContent=message||(remember?"Saving in this browser…":dirty?"Unsaved alignment":atSavedPosition?"Session saved":"Save session to keep your place");
@@ -110,22 +146,22 @@ function changed(important=false){
   if(!active)return;
   atSavedPosition=false;
   if(important===true)dirty=true;
-  if(remember){clearTimeout(recentTimer);recentTimer=setTimeout(writeHere,420)}
+  if(remember){browserPending=true;clearTimeout(recentTimer);recentTimer=setTimeout(writeHere,420)}
   updateSaved();
 }
 window.addEventListener("pagehide",writeHere);
 window.addEventListener("beforeunload",e=>{
   if(!active)return;
   writeHere();
-  if(dirty&&!remember){e.preventDefault();e.returnValue=true}
+  if(dirty||browserPending){e.preventDefault();e.returnValue=true}
 });
 function restore(state){
   if(!sameFiles(state,books))throw Error("The two books do not match this session. Open the original files.");
-  draft=null;alignmentError="";
+  speech.stop();draft=null;alignmentError="";
   ({pins,linked,reverse,guide,line,split}=state);
   reorder();$("#guide").value=guide*100;
   for(const k of sides){
-    const r=readers[k];Object.assign(r,{guide,show:line,zoom:state.zoom[k],pan:state.pan[k],pos:state.position[k]});r.layout();
+    const r=readers[k];Object.assign(r,{guide,show:line,zoom:state.zoom[k],pan:state.pan[k],pos:state.position[k]});r.setLanguage(state.languages?.[k]||k);names[k]=r.languageName;r.layout();
   }
   dirty=false;atSavedPosition=true;
   refresh();closeDrawer();
@@ -133,7 +169,7 @@ function restore(state){
     updateSaved("Older session: positions and matches restored");
     say("Only positions, matching points and view settings were carried forward. Your original session file is unchanged.");
   }else{updateSaved("Session restored");say("Restored both positions and their alignment.")}
-  if(remember){clearTimeout(recentTimer);recentTimer=setTimeout(writeHere,420)}
+  if(remember){browserPending=true;clearTimeout(recentTimer);recentTimer=setTimeout(writeHere,420)}
 }
 function resetPick(k){
   const a=$("#pick-"+k);a.classList.remove("ready");
@@ -161,7 +197,7 @@ async function pick(k,file){
     const a=$("#pick-"+k);a.classList.add("ready");$(".filename",a).textContent=file.name;$(".choose span",a).textContent="Change book";
     status("Now open the "+names[across(k)].toLowerCase()+" book.");
     if(books.en&&books.ar)start();
-  }catch(e){status(e.message||"Could not open this book.",true)}
+  }catch(e){bd.openErrors++;status(e.message||"Could not open this book.",true)}
   finally{loading=false;refreshLoad()}
 }
 for(const k of sides){
@@ -201,13 +237,17 @@ $("#review-file").onchange=async e=>{
   }finally{loading=false;refreshLoad()}
 };
 function start(){
-  document.body.classList.add("reading");
+  names.en="English";names.ar="Arabic";document.body.classList.add("reading");
   active=true;focused="en";pins=[];guide=.11;line=true;split=.5;draft=null;alignmentError="";
-  linked=reverse=remember=dirty=atSavedPosition=false;
+  linked=reverse=remember=dirty=atSavedPosition=browserPending=false;
+  try{browserBaseline=localStorage.getItem(localKey())}catch{browserBaseline=null}
   finder=initialFind();
   $("#guide").value=11;
   const hooks={
     focus:k=>{focused=k},pause:k=>pause(k),aligning:()=>!!draft,moved:sync,changed:()=>changed(),
+    language:k=>{speech.stop();names[k]=readers[k].languageName;changed(true);if(drawer==="find")openDrawer("find");else if(drawer==="pins")renderPins();else if(drawer==="contents")renderContents()},
+    read:(k,pos)=>startReading(k,pos),pickReading:k=>readingPick===k,pickMode:k=>togglePick(k),
+    context:(k,pos,point,x,y)=>readMenu(k,pos,point,x,y),
     contents:k=>{if(drawer==="contents"&&contentsSide===k)closeDrawer(true);else{contentsSide=k;openDrawer("contents")}}
   };
   for(const k of sides)readers[k]=new Reader(k,books[k],hooks);
@@ -233,13 +273,13 @@ function start(){
   if(!modal.open)readers.en.scroll.focus({preventScroll:true});
 }
 function home(){
-  writeHere();active=false;clearTimeout(recentTimer);closeDrawer();
+  speech.stop();readingPick=null;closeReadMenu();document.body.classList.remove("reading-max");$("#reading-view").setAttribute("aria-pressed","false");$("#reading-view span").textContent="Reading view";names.en="English";names.ar="Arabic";active=false;clearTimeout(recentTimer);closeDrawer();
   for(const k of sides)readers[k].destroy();
   books={};readers={};pending=null;pins=[];draft=null;dirty=false;linked=false;remember=false;
   document.title="Bayna • Translation review";document.body.classList.remove("reading");
   status();showPending();$("#toast").hidden=true;$("#pick-en").focus();
 }
-$("#new").onclick=()=>{if(dirty&&!remember)confirmAction("Leave this pair?","Your books will not change. The unsaved alignment will be lost.","Leave without saving",home,true);else home()};
+$("#new").onclick=async()=>{await writeHere();if(dirty&&!remember)confirmAction("Leave this pair?","Download a session first to keep your place and matches.","Leave without saving",home,true);else home()};
 $("#save").onclick=save;
 
 function modeTip(message){
@@ -259,8 +299,9 @@ function refresh(){
   $("#pin-count").textContent=pins.length;$("#pin-count").hidden=!pins.length;
   $("#show-line").setAttribute("aria-pressed",line||!!draft);$("#show-line").disabled=!!draft;
 }
-function sync(side,pos){
+function sync(side,pos,fromSpeech=false){
   if(!active)return;
+  if(!fromSpeech&&speech.active)speech.stop();
   focused=side;
   if(draft&&alignmentError){alignmentError="";modeTip()}
   if(linked){
@@ -276,14 +317,14 @@ function pause(side){
   if(side)modeTip("Moved "+names[side]+" only. Scroll together when the lines match.");
 }
 function go(p){
-  draft=null;
+  speech.stop();draft=null;
   for(const k of sides)readers[k].move(p[k],false);
   linked=true;alignmentError="";refresh();applyGuide(false);changed();
   if(innerWidth<=1080)closeDrawer(true);
 }
 function relayoutGuides(){
   for(const k of sides){
-    const r=readers[k];r.guide=guide;r.show=line||!!draft;r.layout();
+    const r=readers[k];r.guide=document.body.classList.contains("reading-max")?Math.min(guide,.035):guide;r.show=line||!!draft;r.layout();
   }
   $("#show-line").setAttribute("aria-pressed",line||!!draft);
 }
@@ -293,6 +334,7 @@ function applyGuide(mark=true){
 }
 function beginAlign(focusReader=true){
   if(draft)return;
+  speech.stop();clearPick();
   draft={before:positions(),linked};
   linked=false;alignmentError="";refresh();applyGuide(false);
   if(focusReader)readers[focused].scroll.focus({preventScroll:true});
@@ -373,7 +415,7 @@ function setSplit(value){
   split=clip(Math.round(value*1000)/1000,.28,.72);
   pair.style.setProperty("--first",split+"fr");pair.style.setProperty("--second",(1-split)+"fr");
   splitter.setAttribute("aria-valuenow",Math.round(split*100));
-  const primary=reverse?"Arabic":"English";
+  const primary=names[reverse?"ar":"en"];
   splitter.setAttribute("aria-valuetext",primary+" "+Math.round(split*100)+" percent");
 }
 const stacked=matchMedia("(max-width:620px)");
@@ -421,7 +463,7 @@ $("#focus").onclick=async()=>{
 function closeDrawer(refocus=false){
   searchSeq++;contentsEpoch++;
   const closed=drawer;
-  if(finder.running){finder.running=false;finder.summary="Stopped. Matches found so far are still shown."}
+  if(finder.running){bd.stopped++;finder.running=false;finder.summary="Stopped. Matches found so far are still shown."}
   drawer="";$("#drawer").hidden=true;panel.replaceChildren();
   for(const id of ["find","pins","session"])$("#"+id).setAttribute("aria-pressed","false");
   if(active)for(const k of sides)readers[k].$('[data-do="contents"]').setAttribute("aria-pressed","false");
@@ -459,7 +501,7 @@ function renderPins(){
 }
 
 function jumpOne(k,pos){
-  pause(k);readers[k].move(pos);
+  speech.stop();pause(k);readers[k].move(pos);
   if(innerWidth<=1080)closeDrawer(true);
 }
 function renderContents(){
@@ -517,8 +559,8 @@ let outlineJump=0;
 function renderSearch(){
   const fields={};
   for(const k of sides){
-    const field=elem("input");field.type="search";field.dir="auto";field.lang=k;
-    field.placeholder=k==="en"?"Word or phrase":"كلمة أو عبارة";
+    const field=elem("input");field.type="search";field.dir="auto";field.lang=readers[k].language;field.dataset.side=k;
+    field.placeholder=readers[k].language==="ar"?"كلمة أو عبارة":"Word or phrase";
     field.maxLength=180;field.spellcheck=false;field.autocomplete="off";field.value=finder.queries[k];
     const label=elem("label","Find in "+names[k],"field-label");label.append(field);panel.append(label);
     field.oninput=()=>{finder.queries[k]=field.value};
@@ -529,7 +571,7 @@ function renderSearch(){
   const sections={},headings={},groups={};
   const run=btn("Search",runSearch,"primary");
   const stop=btn("Stop",()=>{
-    searchSeq++;finder.running=false;stop.hidden=true;
+    searchSeq++;bd.stopped++;finder.running=false;stop.hidden=true;
     finder.summary="Stopped. Matches found so far are still shown.";statusHere();
   });
   stop.hidden=true;
@@ -574,7 +616,7 @@ function renderSearch(){
     for(const k of chosen)meta[k]={scanned:0,blank:0,failed:0};
     const maxPage=Math.max(...chosen.map(k=>books[k].count)), maxHits=200;
     let scanned=0;
-    finder.running=true;finder.summary="Searching…";stop.hidden=false;statusHere();
+    bd.started++;bd.from=performance.now();finder.running=true;finder.summary="Searching…";stop.hidden=false;statusHere();
     for(let i=0;i<maxPage;i++){
       if(seq!==searchSeq||!active)return;
       if(chosen.every(k=>i>=books[k].count||finder.hits[k].length>=maxHits))break;
@@ -584,10 +626,10 @@ function renderSearch(){
         try{
           const result=await readers[k].find(i,query[k],maxHits-finder.hits[k].length);
           if(seq!==searchSeq||!active)return;
-          meta[k].blank+=result.blank;
+          meta[k].blank+=result.blank;bd.blank+=result.blank;
           for(const hit of result.hits){finder.hits[k].push(hit);appendHit(hit)}
-        }catch{if(seq!==searchSeq||!active)return;meta[k].failed++}
-        meta[k].scanned++;scanned++;
+        }catch{if(seq!==searchSeq||!active)return;meta[k].failed++;bd.errors++}
+        meta[k].scanned++;scanned++;bd.pagesScanned++;
         if(scanned%8===0){
           finder.summary="Searching "+scanned+" of "+size+" pages or parts…";statusHere();
           await new Promise(resolve=>setTimeout(resolve,0));
@@ -595,7 +637,7 @@ function renderSearch(){
       }
     }
     if(seq!==searchSeq)return;
-    finder.running=false;stop.hidden=true;
+    finder.running=false;bd.complete++;bd.lastMs=Math.round(performance.now()-bd.from);stop.hidden=true;
     finder.summary=chosen.map(k=>{
       const count=finder.hits[k].length,m=meta[k];
       return names[k]+": "+(count>=maxHits?"first "+count:count)+" "+(count===1?"match":"matches")+(m.blank?" · "+m.blank+" page"+(m.blank===1?"":"s")+" without text":"")+(m.failed?" · "+m.failed+" unreadable":"")+".";
@@ -610,23 +652,18 @@ function renderSession(){
   const label=elem("label");label.append(rememberControl,document.createTextNode(" Remember this pair on this device"));
   rememberControl.onchange=()=>{
     remember=rememberControl.checked;
-    if(remember){writeHere();rememberControl.checked=remember}
-    else{clearTimeout(recentTimer);dirty=true;atSavedPosition=false;updateSaved()}
+    if(remember){browserPending=true;writeHere()}
+    else clearBrowserCopy(false)
   };
-  panel.append(label,para("Optional browser storage. Keep a downloaded copy if you move the app or clear browser data."),
-    btn("Forget browser copy",()=>confirmAction("Forget this browser copy?","Your books and active alignment stay open. Download a session if you want to keep them after closing.","Forget",()=>{
-      try{
-        localStorage.removeItem(localKey());
-        if(localStorage.getItem(localKey(1)))localStorage.setItem(ignoreV1(),"1");
-        remember=false;dirty=true;atSavedPosition=false;clearTimeout(recentTimer);updateSaved();renderSession();say("Saved copy removed.");
-      }catch{say("Browser storage is unavailable.",true)}
-    },true),"danger"),para("Bayna works offline and never writes to your source files. Session files are not encrypted."));
+  panel.append(label,para("Turn off Remember to remove this saved copy. Download a session to move it to another browser."),
+    btn("Forget browser copy",()=>confirmAction("Forget this browser copy?","Download a session first if you want to keep your place and matches.","Forget",()=>clearBrowserCopy(true),true),"danger"));
 }
 function help(){
   show("Using Bayna",true);
+  body.append(para("Choose a language in either book. Read here starts at the guide; choose a line or right-click text to start elsewhere. Only local system voices are used. Highlighting follows the extracted line or paragraph when speech progress is reported."),para("Find match looks for matching numbered references, or compares a nearby passage using Chrome’s on-device translation when supported. You review each suggestion before linking. Manual alignment remains available."));
   body.append(para("Open an Arabic original and its English translation. PDF shows the real pages; DOCX shows reflowed text in numbered parts."),
     para("Choose Align passages. Click a line in each book to bring it to the guide, or scroll until the lines meet it. Link these lines to move both books together, or Match page tops to link the starts of the current pages."),
-    para("Choose Scroll separately, nudge one book or Alt-scroll whenever the passages drift. Add another matching point farther on. Alignment lets you return to, rename or replace a match. Bayna follows relative position, not meaning."),
+    para("Choose Scroll separately, nudge one book or Alt-scroll whenever the passages drift. Add another matching point farther on. Alignment lets you return to, rename or replace a match. Confirmed pins support scrolling between them; positions between pins are approximate."),
     para("Find lets you search different words in each language. Opening a search result or an item in Contents moves that book only, so it won’t undo the placement of the other passage."),
     para("Drag the centre divider to give one side more space. Double-click it to centre. Download a session to keep your place and matching points. Next time, open the session and choose the same two books."),
     elem("h3","Keyboard and mouse"));
@@ -640,8 +677,9 @@ function help(){
   body.append(dl,elem("h3","File support"),
     para("PDF: up to 256 MB and 5,000 pages. The page box uses physical pages. Search needs an embedded text layer, and Arabic words may be stored out of order. Scans are viewable without OCR. Password protection and interactive PDF actions are not supported."),
     para("DOCX: up to 64 MB and 24 MB of text XML. The app reads text, headings and available footnotes and endnotes; original page breaks, images, and other formatting may differ. Open PDFs to compare the printed layout."),
-    para("This is a reading app, not a translator. It does not assess translation quality or modify the books. Open only trusted documents."),
-    para("Bayna 1.1.0 · Offline edition"));
+    para("Bayna does not assess translation quality or modify the books; a suggested match is not proof of a correct translation. Open only trusted documents."),
+    para("Bayna 1.2.0"));
+  body.append(btn("Copy diagnostics",copyDiagnostics));
   const disclosure=elem("details");disclosure.append(elem("summary","Open-source notices"),elem("pre",notices()));body.append(disclosure);
 }
 $("#help").onclick=help;
@@ -650,8 +688,11 @@ window.addEventListener("keydown",e=>{
   const input=e.target.matches("input,textarea,select,[contenteditable]");
   const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
   if(active&&mod&&key==="s"){e.preventDefault();save();return}
-  if(active&&mod&&key==="f"){e.preventDefault();if(drawer==="find")$("input[lang="+focused+"]",panel).select();else openDrawer("find");return}
+  if(active&&mod&&key==="f"){e.preventDefault();if(drawer==="find")$("input[data-side="+focused+"]",panel).select();else openDrawer("find");return}
   if(active&&key==="escape"){
+    if(!$("#read-menu").hidden){closeReadMenu();e.preventDefault();return}
+    if(readingPick){clearPick();e.preventDefault();return}
+    if(speech.active){speech.stop();e.preventDefault();return}
     if(drawer){e.preventDefault();closeDrawer(true);return}
     if(draft){e.preventDefault();cancelAlign();return}
   }
@@ -662,3 +703,211 @@ window.addEventListener("keydown",e=>{
   const cmd={a:()=>beginAlign(),l:toggle}[key];if(cmd){e.preventDefault();cmd()}
 });
 
+
+// One local read-out at a time, whichever book the user chooses.
+let readingPick=null,menuPoint=null,lastSpeechLabel="",matchEpoch=0;
+const speech=new SpeechReader({
+ notice:say,
+ position:(r,pos)=>{if(!active)return;r.move(pos,false);sync(r.side,pos,true)},
+ state:(state,message)=>{
+  const bar=$("#speechbar");
+  bar.hidden=!state;
+  if(!state){lastSpeechLabel="";if(message)say(message);return}
+  const text=state.reader.languageName+" · "+address(state.mark?.pos??state.pos,state.reader.book)+" · "+message;
+  if(lastSpeechLabel!==text){$("#speech-status").textContent=text;lastSpeechLabel=text}
+  $("#speech-pause").textContent=message==="Paused"?"Resume":"Pause";
+ }
+});
+$("#speech-stop").onclick=()=>speech.stop();
+$("#speech-pause").onclick=()=>speech.pause();
+$("#speech-rate").onchange=e=>{
+ const old=speech.current;speech.setRate(e.target.value);
+ if(old?.mark)speech.start(old.reader,old.mark.pos,{index:old.mark.index,row:old.mark.row,offset:old.mark.charOffset});
+};
+function clearPick(){
+ readingPick=null;
+ if(active)for(const k of sides){readers[k].node.classList.remove("pick-reading");readers[k].$('[data-do="read-pick"]').setAttribute("aria-pressed","false")}
+}
+function togglePick(k){
+ const old=readingPick;clearPick();if(old===k)return;
+ if(draft)cancelAlign();speech.stop();readingPick=k;readers[k].node.classList.add("pick-reading");
+ readers[k].$('[data-do="read-pick"]').setAttribute("aria-pressed","true");
+ say("Click a line in this book to start reading.");
+}
+function startReading(k,pos,offset=null){
+ if(!active)return;
+ if(draft)cancelAlign();
+ clearPick();closeReadMenu();focused=k;
+ bd.readStarts++;speech.start(readers[k],pos,offset);
+}
+function closeReadMenu(){$("#read-menu").hidden=true;menuPoint=null}
+function readMenu(k,pos,offset,x,y){
+ const m=$("#read-menu");menuPoint={k,pos,offset};m.hidden=false;
+ m.style.left=Math.max(3,Math.min(x,innerWidth-m.offsetWidth-6))+"px";
+ m.style.top=Math.max(3,Math.min(y,innerHeight-m.offsetHeight-6))+"px";
+}
+$("#read-from").onclick=()=>{const p=menuPoint;if(p)startReading(p.k,p.pos,p.offset)};
+$("#match-from").onclick=()=>{const p=menuPoint;closeReadMenu();if(p)openMatching(p.k,p.pos)};
+document.addEventListener("pointerdown",e=>{if(!e.target.closest("#read-menu")&&!$("#read-menu").hidden)closeReadMenu()});
+addEventListener("pagehide",()=>{speech.stop();matchEpoch++});
+$("#reading-view").onclick=async()=>{
+ const on=document.body.classList.toggle("reading-max");closeDrawer();relayoutGuides();
+ $("#reading-view").setAttribute("aria-pressed",String(on));
+ $("#reading-view span").textContent=on?"Exit reading view":"Reading view";
+ $("#reading-view").setAttribute("aria-label",on?"Exit reading view":"Maximise both books");
+ try{if(on&&!document.fullscreenElement)await document.documentElement.requestFullscreen();else if(!on&&document.fullscreenElement)await document.exitFullscreen()}catch{}
+};
+document.addEventListener("fullscreenchange",()=>{
+ if(!document.fullscreenElement&&document.body.classList.contains("reading-max")){
+   document.body.classList.remove("reading-max");if(active)relayoutGuides();$("#reading-view").setAttribute("aria-pressed","false");$("#reading-view span").textContent="Reading view";$("#reading-view").setAttribute("aria-label","Maximise both books");
+ }
+});
+$("#match").onclick=()=>openMatching(focused,readers[focused].pos);
+modal.addEventListener("close",()=>matchEpoch++);
+function openMatching(k,pos){
+ if(!active)return;clearPick();speech.stop();if(draft)cancelAlign();
+ show("Find matching passage",true);
+ const other=across(k),start=readers[k],target=readers[other];
+ const msg=para("Choose what to compare. Suggestions leave your existing matches unchanged.");
+ msg.setAttribute("role","status");
+ if(start.language!==target.language)msg.textContent="Meaning search uses a browser model on your device; the first use may require a language pack. Suggestions need review."
+ const results=elem("div",undefined,"match-results");
+ let running=false,abort=null;
+ const nearby=btn("Find nearby by meaning",()=>findNearby(),"primary");
+ const references=btn("Find numbered references",()=>findRefs());
+ nearby.title="Uses only local translation. On the first use, Chrome may need to download a language pack.";
+ const stop=btn("Stop",()=>{matchEpoch++;abort?.abort();running=false;msg.textContent="Stopped. No matches changed.";setBusy(false)});
+ stop.hidden=true;
+ body.append(para(start.languageName+" → "+target.languageName+" · "+address(pos,start.book)),row(nearby,references,stop),msg,results);
+ function setBusy(on){running=on;nearby.disabled=references.disabled=on;stop.hidden=!on}
+ function pretty(label){const parts=label.split(":");return parts[0]==="ref"?"Reference "+parts.slice(1).join(":"):(parts[0][0].toUpperCase()+parts[0].slice(1)+" "+parts[1])}
+ function pairLine(item,selected=null){
+  const p={en:item.en,ar:item.ar,label:item.label?pretty(item.label):""};
+  const card=elem("div",undefined,"record");bd.matchSuggestions++;
+  card.append(para(item.source==="reference"?"Same numbered reference: "+p.label:"Nearby passage suggestion", "pill"));
+  if(selected){const box=elem("input");box.type="checkbox";box.className="reference-select";box.setAttribute("aria-label","Select "+p.label);
+    const label=elem("label");label.append(box,document.createTextNode(" Include this match"));card.append(label);
+    selected.push({point:p,box});
+  }
+  const cols=elem("div",undefined,"match-columns");
+  for(const key of sides){
+   const q=elem("p",item[key+"Text"]||"", "match-preview");q.dir="auto";q.lang=readers[key].language;
+   const cell=elem("div");cell.append(elem("strong",names[key]+" · "+address(p[key],books[key])),q);cols.append(cell);
+  }
+  card.append(cols);
+  card.append(btn("Link these passages",()=>{
+    close();speech.stop();
+    const before=positions();for(const key of sides)readers[key].move(p[key],false);
+    if(!addMatch({en:p.en,ar:p.ar},null,p.label)){
+      for(const key of sides)readers[key].move(before[key],false);
+      say("This suggestion crosses an existing match. Remove or update that match first.",true)
+    }
+  },"primary"));
+  results.append(card);
+ }
+ function bounded(promise,ms,signal,message){
+  return new Promise((resolve,reject)=>{
+   let done=false;const finish=(fn,value)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener("abort",cancel);fn(value)};
+   const cancel=()=>finish(reject,Error("Matching stopped"));
+   const timer=setTimeout(()=>finish(reject,Error(message)),ms);
+   if(signal?.aborted){cancel();return}
+   signal?.addEventListener("abort",cancel,{once:true});
+   Promise.resolve(promise).then(v=>finish(resolve,v),e=>finish(reject,e));
+  });
+ }
+ async function findNearby(){
+  if(running)return;
+  const epoch=++matchEpoch;bd.matchAttempts++;setBusy(true);results.replaceChildren();
+  const controller=new AbortController();abort=controller;const signal=controller.signal;let translator;
+  const onClose=()=>controller.abort();modal.addEventListener("close",onClose,{once:true});
+  try{
+   // The native browser model can be downloaded only in response to this click.
+   // Never send document text to a remote service or make a network request.
+   if(start.language!==target.language){
+    if(!("Translator" in globalThis))throw Error("On-device translation is unavailable in this browser. Try numbered references or align manually.");
+    const opts={sourceLanguage:start.language,targetLanguage:target.language};
+    if(await bounded(globalThis.Translator.availability(opts),8000,signal,"The local model is not responding. Try numbered references or manual alignment.")==="unavailable")throw Error("This device cannot prepare that local language pair. Try numbered references or manual alignment.");
+    if(epoch!==matchEpoch)return;
+    msg.textContent="Preparing the browser’s on-device language model…";
+    const creation=globalThis.Translator.create({...opts,signal,monitor(m){m.addEventListener("downloadprogress",e=>{if(epoch===matchEpoch)msg.textContent="Preparing local language model · "+Math.round(e.loaded*100)+"%"})}});
+    creation.then(t=>{if(signal.aborted)t.destroy?.()}).catch(()=>{});
+    translator=await bounded(creation,90000,signal,"The browser did not finish preparing the local language model. Try again when ready.");
+   }
+   if(epoch!==matchEpoch)return;
+   msg.textContent="Comparing nearby text…";
+   const index=Math.floor(pos),{units}=await start.indexedPage(index);
+   const sourceBlocks=blocks(units,index).filter(x=>x.text.trim().length>=30);
+   if(!sourceBlocks.length)throw Error("This page has no readable text.");
+   const source=[...sourceBlocks].reverse().find(x=>x.pos<=pos+.012)||sourceBlocks[0];
+   let query=source.text;
+   if(translator){
+     if(translator.measureInputUsage&&Number.isFinite(translator.inputQuota)&&await bounded(translator.measureInputUsage(query),8000,signal,"Could not measure passage.")>translator.inputQuota)throw Error("The passage is too long for the local model. Select a shorter nearby passage.");
+     query=await bounded(translator.translate(query,{signal}),20000,signal,"Local translation timed out. Try a shorter passage.");
+   }
+   if(epoch!==matchEpoch)return;
+   const centers=new Set([Math.floor(target.pos),Math.floor(mapPosition(pos,k,pins)),Math.floor(pos/start.book.count*target.book.count)]);
+   const pages=new Set();for(const c of centers)for(let off=-2;off<=2;off++){const n=c+off;if(n>=0&&n<target.book.count)pages.add(n)}
+   const candidates=[];
+   for(const p of pages){
+     if(epoch!==matchEpoch)return;
+     const data=await target.indexedPage(p);candidates.push(...blocks(data.units,p));
+   }
+   const hit=bestMatch(query,candidates);
+   if(epoch!==matchEpoch)return;
+   if(!hit){msg.textContent="No clear nearby match found. Move the other book closer, try numbered references, or align the lines yourself.";return}
+   const item={label:"",source:"meaning",[k]:source.pos,[other]:hit.pos,[k+"Text"]:source.text,[other+"Text"]:hit.text};
+   msg.textContent="Compare these excerpts before linking. Different wording or editions can still lead to a wrong suggestion.";
+   pairLine(item);
+  }catch(e){if(epoch===matchEpoch)msg.textContent=e.message||"Matching unavailable."}
+  finally{controller.abort();modal.removeEventListener("close",onClose);try{translator?.destroy()}catch{}if(epoch===matchEpoch)setBusy(false)}
+ }
+ async function findRefs(){
+  if(running)return;
+  const epoch=++matchEpoch;bd.matchAttempts++;setBusy(true);results.replaceChildren();const maps={en:new Map(),ar:new Map()};
+  const total=books.en.count+books.ar.count;let scanned=0;
+  try{
+   for(const key of sides){
+    const r=readers[key],map=maps[key];for(let i=0;i<r.book.count;i++){
+      if(epoch!==matchEpoch)return;
+      try{
+       const {units}=await r.indexedPage(i);
+       for(let j=0;j<units.length;j++){
+        const line=units[j],refs=refsIn(line.text);
+        for(const ref of refs)if(map.has(ref)||map.size<2500)addReference(map,ref,{pos:i+line.y,text:units.slice(j,j+3).map(u=>u.text).join(" ").slice(0,600)});
+       }
+      }catch{}
+      scanned++;
+      if(scanned%12===0){msg.textContent="Checking "+scanned+" of "+total+" pages or parts…";await new Promise(r=>setTimeout(r,0))}
+    }
+   }
+   if(epoch!==matchEpoch)return;
+   const all=referencePairs(maps.en,maps.ar),proposed=all.slice(0,100);
+   const cap=maps.en.size>=2500||maps.ar.size>=2500?" Reference scan reached its bounded index limit.":"";
+   msg.textContent=(proposed.length?(all.length>100?"Showing first "+proposed.length+" of "+all.length:proposed.length)+" possible matches. Shared numbers alone do not prove that the text corresponds. Review the passages.":"No unique, consistently ordered matching reference found. Align manually or try nearby meaning.")+cap;
+   const selected=[];
+   if(proposed.length){
+    results.append(row(btn("Select all shown",()=>{for(const item of selected)item.box.checked=true}),btn("Link selected",()=>{
+      const picked=selected.filter(x=>x.box.checked).map(x=>x.point);
+      if(!picked.length){msg.textContent="Select the matching passages first.";return}
+      try{
+       const additions=picked.filter(p=>!pins.some(q=>Math.abs(q.en-p.en)<.001&&Math.abs(q.ar-p.ar)<.001));
+       if(pins.length+additions.length>LIMITS.marks)throw Error("This session cannot hold that many matches.");
+       const merged=ordered([...pins,...additions]);
+       pins=merged;const first=picked[0];close();go(first);changed(true);
+       say("Linked "+picked.length+" reviewed passages.");
+      }catch(e){msg.textContent=e.message||"These matches could not be linked."}
+    },"primary")));
+   }
+   for(const item of proposed)pairLine(item,selected);
+  }catch(e){if(epoch===matchEpoch)msg.textContent="Could not complete reference comparison."}
+  finally{if(epoch===matchEpoch)setBusy(false)}
+ }
+}
+
+async function copyDiagnostics(){
+ const side=k=>({format:books[k]?.kind||"none",pagesOrParts:books[k]?.count||0,matches:finder.hits[k]?.length||0,language:readers[k]?.language||k});
+ const report="Bayna 1.2.0 · diagnostics 2\n"+JSON.stringify({openErrors:bd.openErrors,reading:active,linked,aligning:!!draft,matchingPoints:pins.length,remember,english:side("en"),arabic:side("ar"),search:{started:bd.started,stopped:bd.stopped,complete:bd.complete,running:finder.running,pagesScanned:bd.pagesScanned,withoutText:bd.blank,unreadable:bd.errors,lastMs:bd.lastMs},speech:{attempts:bd.readStarts,active:speech.active},matching:{attempts:bd.matchAttempts,suggestions:bd.matchSuggestions},uiErrors:bd.uiErrors},null,1);
+ try{await Promise.race([navigator.clipboard.writeText(report),new Promise((_,reject)=>setTimeout(reject,1000))]);say("Diagnostics copied");return}catch{}
+ const dlg=document.createElement("dialog"),box=elem("textarea");box.readOnly=true;box.rows=14;box.dir="ltr";box.setAttribute("aria-label","Diagnostics");box.value=report;
+ dlg.append(box,btn("Close",()=>dlg.close()));dlg.onclose=()=>dlg.remove();document.body.append(dlg);dlg.showModal();box.select();
+}
